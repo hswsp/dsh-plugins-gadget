@@ -6,32 +6,55 @@
 //
 // Two jobs:
 //  1. Expose "bashPrefix" get()/set() so the browser Settings UI can read and
-//     write the persisted `settings.bash-prefix` document: a master `enabled`
-//     toggle plus a `rules` list of preamble commands (one command per line).
-//     The namespace is registered at load time; reads and writes use the owner
-//     scope.
+//     write the persisted state: a master `enabled` toggle plus a `rules` list
+//     of preamble commands (one command per line).
 //  2. Wrap ctx.shell.resolve() so that, when enabled and the rules are
 //     non-empty, the joined rules are prepended to every DSH bash command
 //     (foreground and background).
 //
 // This file is host-agnostic on purpose: the dsh CLI and DSH Desktop ship the
-// same shell, settings and typert contracts, so one implementation serves both.
-// What each host needs from the package is declared in package.json
-// (`dsh.bundle.patch`, `dsh.client`) and cordis.patch.yml — never here.
+// same shell and typert contracts, so one implementation serves both. What each
+// host needs from the package is declared in package.json (`dsh.bundle.patch`,
+// `dsh.client`) and cordis.patch.yml — never here.
+//
+// Settings compatibility. Two generations of `@deepseek-ai/dsh-settings` exist:
+//   * 0.1.5 (CLI):     `settings.register(ns, schema)` returns an owner scope
+//                      with get/update; namespaces are plain strings.
+//   * 0.1.7 (Desktop): forms are projected from a plugin entry's `Config`
+//                      schema; only `.volatile()` fields are editable and
+//                      writes go through `settings.update(<profile entry id>)`.
+// The constructor detects which service it has: the 0.1.7 model needs the
+// Config schema on the default-exported class (`static Config`), because the
+// Loader reads `plugin.Config` from the default export, while a named export
+// alone leaves it undefined (which surfaced as
+// `No configurable plugin entry "bash-prefix"` on every save).
 
 import z from "@deepseek-ai/schemastery";
 import { TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 
-export const Config = z.object({});
-
 const NS = "bash-prefix";
 const DEFAULTS = { kind: "bash-prefix", enabled: false, rules: [] };
 
-// Schemastery schema for the `settings.bash-prefix` document.
+// Mark a field editable through the 0.1.7+ Settings form. Older schemastery
+// (the 0.1.5 CLI stack) has no `.volatile()`, so only wrap when available —
+// there the registered-namespace API below carries the same fields instead.
+const editable = (schema) => (typeof schema.volatile === "function" ? schema.volatile() : schema);
+
+export const Config = z.object({
+  enabled: editable(z.boolean().default(false)),
+  rules: editable(z.array(z.string()).default([])),
+});
+
+// Schemastery schema for the 0.1.5 registered-namespace document (CLI).
 const StateSchema = z.object({
   enabled: z.boolean().default(false),
   rules: z.array(z.string()).default([]),
 });
+
+/** Read a live Config reference, or the plain value it wraps. */
+function readRef(value) {
+  return value !== null && typeof value === "object" && typeof value.get === "function" ? value.get() : value;
+}
 
 /** Keep only usable rule lines: strings, trimmed, blanks dropped. */
 function normalizeRules(value) {
@@ -45,14 +68,30 @@ function normalizeRules(value) {
 export default class BashPrefixGateway extends TypertRemoteService {
   static inject = ["shell", "settings"];
 
-  constructor(ctx) {
+  // The Loader reads the default export's static Config; without it the
+  // settings service cannot project a form and every write is refused with
+  // `No configurable plugin entry "bash-prefix"`.
+  static Config = Config;
+
+  constructor(ctx, config) {
     super(ctx, "bashPrefix");
-    this.scope = BashPrefixGateway.ensureRegistered(ctx);
+    this.config = config;
     this.settings = ctx.settings;
+    // 0.1.7+: this profile entry id keys the Settings form we write through.
+    this.entryId = ctx.fiber?.entry?.options.id;
+    // 0.1.5: registered namespace scope; absent on 0.1.7+.
+    this.scope = BashPrefixGateway.ensureRegistered(ctx);
+    // This plugin owns a hand-written Settings section; do not also show the
+    // schema-generated page for the same entry on 0.1.7+.
+    ctx.inject(["settings"], (child) => {
+      if (typeof child.settings?.configure === "function") {
+        child.effect(() => child.settings.configure({ auto: false }, ctx.fiber));
+      }
+    });
     this.installShellWrap(ctx);
   }
 
-  /** Register the `bash-prefix` namespace and return its owner scope. */
+  /** Register the `bash-prefix` namespace and return its owner scope (0.1.5). */
   static ensureRegistered(ctx) {
     const settings = ctx.settings;
     if (typeof settings?.register !== "function") return undefined;
@@ -60,19 +99,23 @@ export default class BashPrefixGateway extends TypertRemoteService {
       return settings.register(NS, StateSchema);
     } catch {
       // Already registered (reload, or a second load in the same process):
-      // fall back to the bare service, which still reads and writes the
-      // namespace through settings.get/update below.
+      // fall back to the Config/namespace read paths below.
       return undefined;
     }
   }
 
-  /** Resolve the current toggle and rules from the live settings service. */
+  /** Resolve the current toggle and rules from whichever settings API is live. */
   readState() {
     let doc;
-    try {
-      doc = this.settings?.get(NS);
-    } catch {
-      doc = undefined;
+    if (this.scope) {
+      try {
+        doc = this.scope.get();
+      } catch {
+        doc = undefined;
+      }
+    } else if (this.config) {
+      // 0.1.7+: volatile fields are stable refs on our own fiber config.
+      doc = { enabled: readRef(this.config.enabled), rules: readRef(this.config.rules) };
     }
     const rules = doc && Array.isArray(doc.rules) ? doc.rules.filter((rule) => typeof rule === "string") : [];
     return {
@@ -104,9 +147,11 @@ export default class BashPrefixGateway extends TypertRemoteService {
     try {
       const patch = { enabled: next.enabled, rules: next.rules };
       if (this.scope) {
+        // 0.1.5 CLI: write the registered namespace's user section.
         await this.scope.update(patch);
-      } else if (this.settings) {
-        await this.settings.update(NS, patch);
+      } else if (this.settings && this.entryId) {
+        // 0.1.7+ Desktop: write the profile entry's volatile Config fields.
+        await this.settings.update(this.entryId, patch);
       } else {
         throw new Error("settings service unavailable");
       }

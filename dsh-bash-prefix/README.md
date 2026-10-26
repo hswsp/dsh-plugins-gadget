@@ -68,10 +68,21 @@ When the toggle is **Disable** (or the rule list is empty), bash runs exactly as
 
 ## Compatibility
 
-Requires DSH ≥ `0.1.5-rc.1`. `@deepseek-ai/dsh-settings@0.1.5` removed the
-`settingsNamespace()` helper — settings namespaces are plain strings now. This plugin
-registers/reads the `"bash-prefix"` namespace with plain strings; older `dsh-settings`
-(`^0.1.0-rc.6`) accepted plain strings too, so the plugin works on both.
+Requires DSH ≥ `0.1.5-rc.1`. `@deepseek-ai/dsh-settings` has two API generations and the
+plugin supports both:
+
+- **0.1.5 (dsh CLI)**: namespace API. On load the plugin calls
+  `settings.register("bash-prefix", schema)` and reads/writes through the returned owner
+  scope. The `settingsNamespace()` helper is gone; namespaces are plain strings.
+- **0.1.7 (DSH Desktop 0.10+)**: configuration-form API. Settings forms are projected from
+  a plugin entry's `Config`, only `.volatile()` fields are editable, and writes go through
+  `settings.update(<profile entry id>, patch)`. The `enabled` / `rules` fields are therefore
+  volatile and are exported on the default class (`static Config = Config`) — the Loader
+  reads the config schema from the default export only.
+
+At construction the plugin picks the path by whether `settings.register` exists: with it,
+the 0.1.5 namespace; without it, the 0.1.7 Config refs and entry id. Older `dsh-settings`
+(`^0.1.0-rc.6`) also accepts plain strings.
 
 Works on **dsh CLI** and **DSH Desktop** from this single codebase — see the
 [repository README](../README.md#同时支持-dsh-cli-与-dsh-desktop) for why.

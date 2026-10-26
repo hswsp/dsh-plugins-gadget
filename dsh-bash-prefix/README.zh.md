@@ -58,10 +58,18 @@ DSH 的 bash 工具通过 `ctx.shell.resolve()` 解析每条命令，并把返�
 
 ## 版本兼容
 
-需要 DSH ≥ `0.1.5-rc.1`。`@deepseek-ai/dsh-settings@0.1.5` 起移除了
-`settingsNamespace()` 辅助函数，命名空间直接使用普通字符串。本插件以普通字符串注册、
-读写 `"bash-prefix"` 命名空间；旧版 `dsh-settings`（`^0.1.0-rc.6`）同样接受普通字符串，
-因此新旧版本均可使用。
+需要 DSH ≥ `0.1.5-rc.1`。`@deepseek-ai/dsh-settings` 有两代 API，本插件**同时兼容**：
+
+- **0.1.5（dsh CLI）**：命名空间 API。插件在加载时 `settings.register("bash-prefix", schema)`
+  注册文档，读写通过返回的 owner scope。`settingsNamespace()` 辅助函数已移除，命名空间
+  直接使用普通字符串。
+- **0.1.7（DSH Desktop 0.10+）**：配置表单 API。设置页按插件条目的 `Config` 投影表单，
+  只有 `.volatile()` 字段可编辑，写入走 `settings.update(<profile 条目 id>, patch)`。
+  因此 `Config` 里的 `enabled` / `rules` 标为 volatile，并且导出在默认类上
+  （`static Config = Config`）——Loader 只从默认导出读取配置 schema。
+
+加载时按 `settings.register` 是否存在自动选择：有 register 走 0.1.5 命名空间，否则走
+0.1.7 的 Config 引用与 entry id。旧版 `dsh-settings`（`^0.1.0-rc.6`）同样接受普通字符串。
 
 **同一份代码同时支持 dsh CLI 与 DSH Desktop** —— 原因见
 [仓库说明](../README.md#同时支持-dsh-cli-与-dsh-desktop)。
