@@ -39,6 +39,7 @@ window.__ModuleLoader__.load({
       unchanged: "无变化（已是最新）",
       catalogTotal: "已按官方 Endpoints 重建目录：{n} 个模型，写入 {paths} 个文件",
       catalogFailed: "{n} 个文件写入失败",
+      catalogReadOnly: "已安装的 pi-ai 目录位于只读的 DSH 应用包内，重建结果未写盘；本版本 catalog 尚未收录的模型仍会被跳过（见下）。",
       catalogRestart: "重启 DSH 后 per-model 协议分发生效（luna/grok→responses、glm/kimi→completions、minimax/qwen→anthropic）",
       total: "共 {n} 个模型",
       added: "新增 {n}",
@@ -85,6 +86,7 @@ window.__ModuleLoader__.load({
       unchanged: "No changes (already up to date)",
       catalogTotal: "Catalog rebuilt from the official endpoints: {n} models, written to {paths} file(s)",
       catalogFailed: "{n} file write(s) failed",
+      catalogReadOnly: "The installed pi-ai catalog lives inside the read-only DSH app bundle, so the rebuilt catalog was not written; models this build's catalog does not describe stay skipped (see below).",
       catalogRestart: "Restart DSH for per-model protocol dispatch (luna/grok→responses, glm/kimi→completions, minimax/qwen→anthropic)",
       total: "{n} models",
       added: "{n} added",
@@ -172,8 +174,9 @@ window.__ModuleLoader__.load({
         // syncGoCatalog() result: catalog file rebuilt from official data.
         lines.push(React.createElement("p", { key: "total", style: styles.cardMeta }, t("catalogTotal").replace("{n}", String(result.total)).replace("{paths}", String(result.written))));
         if (result.detail) lines.push(React.createElement("p", { key: "proto", style: styles.list }, result.detail));
+        if (result.skipped && result.skipped.length > 0) lines.push(React.createElement("p", { key: "readonly", style: styles.cardMeta }, t("catalogReadOnly")));
         if (result.failed && result.failed.length > 0) lines.push(React.createElement("p", { key: "failed", style: styles.error }, t("catalogFailed").replace("{n}", String(result.failed.length))));
-        lines.push(React.createElement("p", { key: "restart", style: styles.success }, t("catalogRestart")));
+        if (result.written > 0) lines.push(React.createElement("p", { key: "restart", style: styles.success }, t("catalogRestart")));
       } else if (result && result.status === "ok") {
         lines.push(React.createElement("p", { key: "total", style: styles.cardMeta }, t("total").replace("{n}", String(result.total))));
         const added = result.added || [];
@@ -293,6 +296,7 @@ window.__ModuleLoader__.load({
               detail: byProto,
               written: Array.isArray(catalogValue.written) ? catalogValue.written.length : 0,
               failed: Array.isArray(catalogValue.failed) ? catalogValue.failed : [],
+              skipped: Array.isArray(catalogValue.skipped) ? catalogValue.skipped : [],
             },
             zen: value && value.zen ? value.zen : prev.zen,
           }));

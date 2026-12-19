@@ -36,6 +36,14 @@ const resultSchema = z.object({
   warning: z.string().nullable(),
   go: providerResult.nullable(),
   zen: providerResult.nullable(),
+  // syncGoCatalog / sync() catalog summary. `skipped` lists read-only catalog
+  // copies (the packaged DSH app's app.asar) that were intentionally not written.
+  total: z.number().optional(),
+  byProtocol: z.record(z.string(), z.number()).optional(),
+  written: z.array(z.string()).optional(),
+  failed: z.array(z.string()).optional(),
+  skipped: z.array(z.string()).optional(),
+  bytes: z.number().optional(),
 });
 
 const apiKeyParam = {

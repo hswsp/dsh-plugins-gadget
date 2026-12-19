@@ -79,11 +79,23 @@ const OFFICIAL_GO_PROTO = {
 
 // Base URLs per protocol. OpenAI-family clients take baseURL through /v1 and
 // append their path (/responses, /chat/completions); the Anthropic client
-// appends /v1/messages itself, so its baseUrl must NOT carry /v1.
+// appends /v1/messages itself, so its baseUrl must NOT carry /v1. These match
+// the installed pi-ai catalog and models.opencode.ai/api.json's provider.api.
 const PROTO_BASE_URL = {
-  "openai-responses": "https://opencode.ai/zen/go/v1",
-  "openai-completions": "https://opencode.ai/zen/go/v1",
-  "anthropic-messages": "https://opencode.ai/zen/go",
+  "openai-responses": "https://opencode.ai/inference/go/v1",
+  "openai-completions": "https://opencode.ai/inference/go/v1",
+  "anthropic-messages": "https://opencode.ai/inference/go",
+  "google-generative-ai": "https://opencode.ai/inference/go/v1",
+};
+
+// api.json carries each model's SDK package in provider.npm; absent means the
+// provider-level @ai-sdk/openai-compatible (chat completions). The explicit
+// OFFICIAL_GO_PROTO table above stays as the fallback for an entry whose npm
+// field is missing or unrecognised.
+const NPM_GO_PROTO = {
+  "@ai-sdk/anthropic": "anthropic-messages",
+  "@ai-sdk/google": "google-generative-ai",
+  "@ai-sdk/openai": "openai-responses",
 };
 
 // The current OpenCode Go subscription's model list, from the "The current
@@ -98,24 +110,37 @@ const PROTO_BASE_URL = {
 // unfiltered. Keep this set in sync with the docs page; ids not listed here
 // are skipped and reported as `skippedFromSubscription` in the sync result.
 const OFFICIAL_GO_SUBSCRIPTION = new Set([
-  "grok-4.5",
-  "glm-5.2",
-  "glm-5.1",
-  "gpt-5.6-luna",
   "kimi-k3",
-  "kimi-k2.7-code",
-  "kimi-k2.6",
-  "mimo-v2.5",
-  "mimo-v2.5-pro",
-  "minimax-m3",
-  "minimax-m2.7",
+  "gemini-4-argon",
   "qwen3.8-max",
-  "qwen3.7-max",
-  "qwen3.7-plus",
-  "qwen3.6-plus",
+  "grok-4.7",
+  "glm-5.4",
+  "qwen4-max",
+  "kimi-k3.1-pro",
+  "minimax-m4",
   "deepseek-v4-pro",
-  "deepseek-v4-flash",
-  "hy3",
+  "step-5",
+  "gpt-5.6-luna",
+  "glm-5.3",
+  "hy4",
+  "minimax-m3",
+  "mimo-v2.6-pro",
+  "claude-haiku-5-5",
+  "minimax-m3.1-flash",
+  "gpt-6-luna",
+  "qwen3.7-plus",
+  "qwen3.8-flash",
+  "glm-5.3-flash",
+  "longcat-2.5",
+  "mimo-v2.6-flash",
+  "muse-ember-1.1",
+  "deepseek-v4.1-flash",
+  "muse-spark-1.2-contributor",
+  "muse-spark-1.3-contributor",
+  "hy4-flash",
+  "beam-contributor",
+  "iceman-contributor-free",
+  "subq-savant-1.4-free",
 ]);
 
 export const Config = z.object({
@@ -297,17 +322,26 @@ async function buildOfficialGoCatalog(timeoutMs) {
     const go = raw && raw["opencode-go"];
     const models = go && typeof go.models === "object" ? go.models : {};
     const groups = {};
-    const protos = ["anthropic-messages", "openai-completions", "openai-responses"];
+    const protos = ["anthropic-messages", "google-generative-ai", "openai-completions", "openai-responses"];
     for (const proto of protos) groups[proto] = {};
     let built = 0;
     for (const [mid, m] of Object.entries(models)) {
       if (!m || typeof m !== "object") continue;
-      const proto = OFFICIAL_GO_PROTO[mid] ?? "openai-completions";
+      const npm = m.provider && typeof m.provider.npm === "string" ? m.provider.npm : undefined;
+      const proto = (npm && NPM_GO_PROTO[npm]) || OFFICIAL_GO_PROTO[mid] || "openai-completions";
       const limit = m.limit && typeof m.limit === "object" ? m.limit : {};
       const modalities = m.modalities && typeof m.modalities === "object" ? m.modalities : {};
-      const input = Array.isArray(modalities.input) ? modalities.input : ["text"];
+      // pi-ai and dsh-llm-pi-ai only model text/image input; api.json also
+      // reports pdf/video/audio on some models, which would fail schema checks.
+      const rawInput = Array.isArray(modalities.input) ? modalities.input : ["text"];
+      const input = ["text", ...(rawInput.includes("image") ? ["image"] : [])];
       const prev = OPENCODE_GO_MODELS[mid];
+      // The installed catalog entry (when one exists) carries details api.json
+      // does not: compat switches, thinking level maps, image limits, cost.
+      // Keep them; the official values below refresh the fields api.json owns.
+      const base = prev && prev.api === proto ? prev : {};
       const entry = {
+        ...base,
         id: mid,
         name: typeof m.name === "string" && m.name.length > 0 ? m.name : mid,
         api: proto,
@@ -318,6 +352,9 @@ async function buildOfficialGoCatalog(timeoutMs) {
         contextWindow: typeof limit.context === "number" && limit.context > 0 ? limit.context : DEFAULT_CONTEXT_WINDOW,
         maxTokens: typeof limit.output === "number" && limit.output > 0 ? limit.output : DEFAULT_MAX_TOKENS,
         cost: prev && prev.cost ? prev.cost : undefined,
+        // pi-ai's flattenChatModelCatalog filters on model.type and drops any
+        // entry without it; without this the written catalog yields no models.
+        type: "chat",
       };
       if (entry.cost === undefined) delete entry.cost;
       groups[proto][mid] = entry;
@@ -390,13 +427,24 @@ async function catalogFileCandidates() {
   return existing;
 }
 
-/** Write the rebuilt go catalog to every copy of the pi-ai data file. */
+// A path inside an Electron ASAR archive (app.asar/...) is virtual: statSync
+// sees the packaged file, but writeFile cannot replace it inside the signed
+// app bundle. DSH Desktop ships pi-ai this way, so those paths are reported as
+// skipped rather than as write failures.
+const ASAR_ARCHIVE_PATH = /(?:^|[\\/])[^\\/]+\.asar[\\/]/;
+
+/** Write the rebuilt go catalog to every writable copy of the pi-ai data file. */
 async function writeCatalogFiles(groups) {
   const payload = JSON.stringify(groups, null, 1) + "\n";
   const paths = [...new Set(await catalogFileCandidates())];
   const written = [];
   const failed = [];
+  const skipped = [];
   for (const p of paths) {
+    if (ASAR_ARCHIVE_PATH.test(p)) {
+      skipped.push(p);
+      continue;
+    }
     try {
       await writeFile(p, payload, "utf8");
       written.push(p);
@@ -404,7 +452,7 @@ async function writeCatalogFiles(groups) {
       failed.push(p);
     }
   }
-  return { written, failed, bytes: payload.length };
+  return { written, failed, skipped, bytes: payload.length };
 }
 
 export class ModelSyncGateway extends TypertRemoteService {
@@ -540,6 +588,7 @@ export class ModelSyncGateway extends TypertRemoteService {
       byProtocol: Object.fromEntries(Object.entries(built.groups).map(([p, ms]) => [p, Object.keys(ms).length])),
       written: written.written,
       failed: written.failed,
+      skipped: written.skipped,
       bytes: written.bytes,
     };
   }
